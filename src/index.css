@@ -1,0 +1,45 @@
+@import url("https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700&display=swap");
+@import "tailwindcss";
+
+:root {
+  --bg: #111111;
+  --card: #1a1a1a;
+  --border: #2e2e2e;
+  --fg: #ffffff;
+  --muted: #b8b9b6;
+  --primary: #ff8400;
+  --primary-fg: #111111;
+  --secondary: #2e2e2e;
+  --green: #19a55a;
+  --green-bright: #22c55e;
+  --amber: #ffb000;
+  --red: #ff5c33;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Noto Sans JP", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+input,
+select {
+  font-family: inherit;
+}
