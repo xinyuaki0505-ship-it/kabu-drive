@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import { toPng } from "html-to-image";
 import {
   QUESTIONS,
   TYPES,
@@ -9,6 +10,7 @@ import {
   type Pole,
   type Persona,
   type TypeCode,
+  type TypeInfo,
 } from "./diagnosis";
 import { simulate, suggestMonthly, fmtYen, type SimInput } from "./simulation";
 
@@ -33,6 +35,7 @@ interface SavedState {
   answers: (Pole | null)[];
   typeCode: TypeCode | null;
   sim: SimForm;
+  step: Step;
 }
 
 interface SimForm {
@@ -71,7 +74,11 @@ function load(): Partial<SavedState> {
 
 export default function App() {
   const saved = useMemo(load, []);
-  const [step, setStep] = useState<Step>("start");
+  const initialStep: Step =
+    saved.step && (saved.step === "start" || saved.step === "diagnosis" || saved.typeCode)
+      ? saved.step
+      : "start";
+  const [step, setStepRaw] = useState<Step>(initialStep);
   const [persona, setPersona] = useState<Persona | null>(saved.persona ?? null);
   const [answers, setAnswers] = useState<(Pole | null)[]>(
     saved.answers ?? Array(QUESTIONS.length).fill(null)
@@ -80,20 +87,40 @@ export default function App() {
   const [typeCode, setTypeCode] = useState<TypeCode | null>(saved.typeCode ?? null);
   const [sim, setSim] = useState<SimForm>(saved.sim ?? DEFAULT_SIM);
 
+  const setStep = (s: Step) => {
+    setStepRaw(s);
+    window.scrollTo(0, 0);
+  };
+
   useEffect(() => {
-    localStorage.setItem(LS_KEY, JSON.stringify({ persona, answers, typeCode, sim }));
-  }, [persona, answers, typeCode, sim]);
+    localStorage.setItem(LS_KEY, JSON.stringify({ persona, answers, typeCode, sim, step }));
+  }, [persona, answers, typeCode, sim, step]);
+
+  // 上部タブからのジャンプ（結果/シミュは診断済みのときだけ）
+  const goTo = (s: Step) => {
+    if ((s === "result" || s === "simulation") && !typeCode) {
+      setStep("diagnosis");
+      return;
+    }
+    setStep(s);
+  };
 
   const goResult = () => {
     const code = computeType(answers.filter(Boolean) as Pole[]);
     setTypeCode(code);
     setStep("result");
-    window.scrollTo(0, 0);
+  };
+
+  const retake = () => {
+    setAnswers(Array(QUESTIONS.length).fill(null));
+    setTypeCode(null);
+    setQIndex(0);
+    setStep("diagnosis");
   };
 
   return (
     <div style={{ minHeight: "100%", background: C.bg }}>
-      <Nav step={step} />
+      <Nav step={step} goTo={goTo} hasResult={!!typeCode} />
       {step === "start" && (
         <Start
           persona={persona}
@@ -101,7 +128,6 @@ export default function App() {
           onStart={() => {
             setQIndex(0);
             setStep("diagnosis");
-            window.scrollTo(0, 0);
           }}
         />
       )}
@@ -119,10 +145,8 @@ export default function App() {
         <Result
           code={typeCode}
           persona={persona ?? "beginner"}
-          onSim={() => {
-            setStep("simulation");
-            window.scrollTo(0, 0);
-          }}
+          onSim={() => setStep("simulation")}
+          onRetake={retake}
         />
       )}
       {step === "simulation" && (
@@ -133,34 +157,45 @@ export default function App() {
   );
 }
 
-function Nav({ step }: { step: Step }) {
-  const steps = ["start", "diagnosis", "result", "simulation"];
+function Nav({ step, goTo, hasResult }: { step: Step; goTo: (s: Step) => void; hasResult: boolean }) {
+  const steps: Step[] = ["start", "diagnosis", "result", "simulation"];
   const labels = ["START", "診断", "結果", "シミュ"];
   const idx = steps.indexOf(step);
   return (
     <div
-      className="flex items-center justify-between px-5 py-4 md:px-12"
+      className="sticky top-0 z-20 flex items-center justify-between px-5 py-4 md:px-12"
       style={{ background: C.card, borderBottom: `1px solid ${C.border}` }}
     >
-      <div className="flex items-center gap-2.5">
+      <button onClick={() => goTo("start")} className="flex items-center gap-2.5">
         <span style={{ color: C.primary, fontSize: 22 }}>🚗</span>
         <span className="font-bold tracking-wide" style={{ fontSize: 18 }}>
           KABU DRIVE
         </span>
-      </div>
-      <div className="hidden items-center gap-2 sm:flex">
-        {labels.map((l, i) => (
-          <span
-            key={l}
-            className="rounded-full px-3 py-1.5 text-xs font-semibold"
-            style={{
-              background: i === idx ? C.primary : C.secondary,
-              color: i === idx ? C.primaryFg : C.muted,
-            }}
-          >
-            {i + 1} {l}
-          </span>
-        ))}
+      </button>
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        {labels.map((l, i) => {
+          const s = steps[i];
+          const locked = (s === "result" || s === "simulation") && !hasResult;
+          const active = i === idx;
+          return (
+            <button
+              key={l}
+              onClick={() => !locked && goTo(s)}
+              disabled={locked}
+              className="rounded-full px-2.5 py-1.5 text-xs font-semibold transition sm:px-3"
+              style={{
+                background: active ? C.primary : C.secondary,
+                color: active ? C.primaryFg : locked ? "#5a5a5a" : C.muted,
+                cursor: locked ? "not-allowed" : "pointer",
+                opacity: locked ? 0.55 : 1,
+              }}
+              title={locked ? "先に診断を完了してください" : `${l}へ移動`}
+            >
+              <span className="hidden sm:inline">{i + 1} </span>
+              {l}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -451,12 +486,62 @@ function CoreSatBar({ core, sat }: { core: number; sat: number }) {
 }
 
 // ===================== Result =====================
-function Result({ code, persona, onSim }: { code: TypeCode; persona: Persona; onSim: () => void }) {
+function Result({
+  code,
+  persona,
+  onSim,
+  onRetake,
+}: {
+  code: TypeCode;
+  persona: Persona;
+  onSim: () => void;
+  onRetake: () => void;
+}) {
   const t = TYPES[code];
   const note = personaNote(persona, t);
   const status = checklistStatus(code);
   const warn = note.title.includes("速度超過");
   const lampColor = { g: C.green, a: C.amber, r: C.red } as const;
+
+  const shareRef = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const flash = (m: string) => {
+    setToast(m);
+    setTimeout(() => setToast(null), 2200);
+  };
+
+  const savePng = async () => {
+    if (!shareRef.current) return;
+    setBusy(true);
+    try {
+      const url = await toPng(shareRef.current, { pixelRatio: 2, cacheBust: true });
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `kabu-drive-${code}.png`;
+      a.click();
+      flash("画像を保存しました");
+    } catch {
+      flash("画像の生成に失敗しました");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shareX = () => {
+    const text = `私の投資運転タイプは「${t.name}（${code}）」でした🚗\nあなたのタイプは？ #KABUDRIVE`;
+    const url = "https://twitter.com/intent/tweet?text=" + encodeURIComponent(text) + "&url=" + encodeURIComponent(location.href);
+    window.open(url, "_blank", "noopener");
+  };
+
+  const copyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      flash("URLをコピーしました");
+    } catch {
+      flash("コピーできませんでした");
+    }
+  };
 
   return (
     <div className="mx-auto max-w-4xl px-5 py-9 md:px-8 md:py-12">
@@ -475,6 +560,24 @@ function Result({ code, persona, onSim }: { code: TypeCode; persona: Persona; on
       <p className="mt-3 max-w-2xl leading-relaxed" style={{ color: C.muted, fontSize: 16 }}>
         {t.lead}
       </p>
+
+      {/* アクションボタン */}
+      <div className="mt-5 flex flex-wrap gap-2.5">
+        <ActionBtn onClick={savePng} disabled={busy}>
+          {busy ? "生成中…" : "🖼 画像で保存"}
+        </ActionBtn>
+        <ActionBtn onClick={shareX}>𝕏 でシェア</ActionBtn>
+        <ActionBtn onClick={copyUrl}>🔗 URLをコピー</ActionBtn>
+        <ActionBtn onClick={onRetake}>↻ もう一度診断</ActionBtn>
+      </div>
+      {toast && (
+        <div
+          className="mt-3 inline-block rounded-lg px-3 py-1.5 text-xs"
+          style={{ background: "#13261b", color: "#5fd08a", border: `1px solid ${C.green}` }}
+        >
+          {toast}
+        </div>
+      )}
 
       <div className="mt-7 flex flex-col gap-5">
         {/* persona note */}
@@ -582,9 +685,152 @@ function Result({ code, persona, onSim }: { code: TypeCode; persona: Persona; on
           <PrimaryBtn onClick={onSim}>生涯シミュレーションへ →</PrimaryBtn>
         </Card>
       </div>
+
+      {/* 画像保存用（画面外）シェアカード */}
+      <div style={{ position: "fixed", left: -99999, top: 0, pointerEvents: "none" }} aria-hidden>
+        <ShareCard ref={shareRef} t={t} code={code} />
+      </div>
     </div>
   );
 }
+
+function ActionBtn({ children, onClick, disabled }: any) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className="rounded-full px-4 py-2.5 text-sm font-semibold transition"
+      style={{
+        background: C.secondary,
+        color: C.fg,
+        border: `1px solid ${C.border}`,
+        opacity: disabled ? 0.6 : 1,
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const ShareCard = forwardRef<HTMLDivElement, { t: TypeInfo; code: TypeCode }>(({ t, code }, ref) => {
+  return (
+    <div
+      ref={ref}
+      style={{
+        width: 1080,
+        height: 1080,
+        background: C.bg,
+        padding: 72,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "center",
+        gap: 44,
+        fontFamily: "'Noto Sans JP', sans-serif",
+        color: C.fg,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ fontSize: 30 }}>🚗</span>
+          <span style={{ fontWeight: 700, fontSize: 26, letterSpacing: 0.5 }}>KABU DRIVE</span>
+        </div>
+        <span style={{ color: C.muted, fontSize: 18, letterSpacing: 2 }}>投資スタイル診断</span>
+      </div>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+        <span
+          style={{
+            alignSelf: "flex-start",
+            background: C.primary,
+            color: C.primaryFg,
+            borderRadius: 999,
+            padding: "10px 22px",
+            fontWeight: 700,
+            fontSize: 20,
+          }}
+        >
+          {code} ・ {t.axesLabel}
+        </span>
+        <div style={{ fontSize: 72, fontWeight: 700, lineHeight: 1.12 }}>{t.name}</div>
+        <div style={{ color: C.muted, fontSize: 24, lineHeight: 1.5 }}>{t.lead}</div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ fontWeight: 700, fontSize: 18 }}>リスク速度</div>
+          <div style={{ position: "relative", height: 22 }}>
+            <div
+              style={{
+                height: "100%",
+                borderRadius: 999,
+                background: `linear-gradient(90deg, ${C.green}, ${C.amber}, ${C.red})`,
+              }}
+            />
+            <div
+              style={{
+                position: "absolute",
+                top: -9,
+                left: `${t.riskPercent}%`,
+                transform: "translateX(-50%)",
+                width: 6,
+                height: 40,
+                borderRadius: 999,
+                background: "#fff",
+                border: "2px solid #111",
+              }}
+            />
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", color: C.muted, fontSize: 16 }}>
+            <span>守り</span>
+            <span>攻め</span>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", height: 52, borderRadius: 12, overflow: "hidden" }}>
+          <div
+            style={{
+              width: `${t.core}%`,
+              background: C.green,
+              color: "#06230f",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontWeight: 700,
+              fontSize: 18,
+            }}
+          >
+            コア {t.core}%
+          </div>
+          <div
+            style={{
+              width: `${t.sat}%`,
+              background: C.primary,
+              color: C.primaryFg,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontWeight: 700,
+              fontSize: 18,
+            }}
+          >
+            {t.sat}%
+          </div>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          borderTop: `1px solid ${C.border}`,
+          paddingTop: 28,
+        }}
+      >
+        <span style={{ fontWeight: 700, fontSize: 22 }}>あなたの運転タイプは？ 3分で無料診断</span>
+        <span style={{ color: C.primary, fontWeight: 700, fontSize: 20 }}>KABU DRIVE</span>
+      </div>
+    </div>
+  );
+});
 
 // ===================== Simulation =====================
 function Field({ label, value, onChange, suffix }: any) {
